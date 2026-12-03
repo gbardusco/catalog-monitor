@@ -190,6 +190,94 @@ pub fn set_song_folds(
     Ok(())
 }
 
+// ---------- backup e restauração ----------
+
+#[derive(Debug, PartialEq)]
+pub enum RestoreError {
+    /// o arquivo não é um banco SQLite válido do Catalog Monitor
+    Invalid,
+    /// o arquivo vem de uma versão mais nova do programa
+    TooNew,
+    Db(String),
+}
+
+/// Arquivo temporário apagado ao sair de escopo.
+struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    fn new(tag: &str) -> TempFile {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        TempFile(std::env::temp_dir().join(format!(
+            "catalog-monitor-{tag}-{}-{}-{n}.db",
+            std::process::id(),
+            crate::error::now()
+        )))
+    }
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap_or_default()
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.path()));
+        }
+    }
+}
+
+/// Cópia completa e compactada do banco (um arquivo SQLite comum).
+pub fn backup_bytes(c: &Connection) -> Result<Vec<u8>, String> {
+    let tmp = TempFile::new("backup");
+    c.execute("VACUUM INTO ?", [tmp.path()])
+        .map_err(|e| e.to_string())?;
+    std::fs::read(&tmp.0).map_err(|e| e.to_string())
+}
+
+/// Grava um backup do banco em `path` (não sobrescreve arquivo existente).
+pub fn backup_to(c: &Connection, path: &str) -> rusqlite::Result<()> {
+    c.execute("VACUUM INTO ?", [path])?;
+    Ok(())
+}
+
+/// Substitui todo o conteúdo de `c` pelo banco em `data` (arquivo SQLite).
+/// O arquivo é validado e migrado para o esquema atual antes; se algo falhar, `c` fica como estava.
+pub fn restore_bytes(c: &mut Connection, data: &[u8]) -> Result<(), RestoreError> {
+    if !data.starts_with(b"SQLite format 3\0") {
+        return Err(RestoreError::Invalid);
+    }
+    let tmp = TempFile::new("restore");
+    std::fs::write(&tmp.0, data).map_err(|e| RestoreError::Db(e.to_string()))?;
+    let src = Connection::open(tmp.path()).map_err(|_| RestoreError::Invalid)?;
+    let ok: String = src
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .map_err(|_| RestoreError::Invalid)?;
+    if ok != "ok" || !has_table(&src, "composers") || !has_table(&src, "terms") {
+        return Err(RestoreError::Invalid);
+    }
+    let version: i64 = src
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|_| RestoreError::Invalid)?;
+    if version > LATEST {
+        return Err(RestoreError::TooNew);
+    }
+    migrate(&src, None).map_err(|_| RestoreError::Invalid)?;
+    rusqlite::backup::Backup::new(&src, c)
+        .and_then(|b| b.run_to_completion(256, std::time::Duration::ZERO, None))
+        .map_err(|e| RestoreError::Db(e.to_string()))?;
+    drop(src);
+    c.execute_batch("PRAGMA foreign_keys=ON;")
+        .map_err(|e| RestoreError::Db(e.to_string()))?;
+    Ok(())
+}
+
+pub fn restore_from(c: &mut Connection, path: &str) -> Result<(), RestoreError> {
+    let data = std::fs::read(path).map_err(|e| RestoreError::Db(format!("{path}: {e}")))?;
+    restore_bytes(c, &data)
+}
+
 // ---------- configurações ----------
 
 pub fn get_setting(c: &Connection, key: &str) -> Option<String> {
@@ -368,6 +456,81 @@ mod tests {
             .unwrap();
         assert!(rows.contains(&("Tinashe".into(), 1, 0)));
         assert!(rows.contains(&("Tinashe Kachingwe".into(), 0, 1)));
+    }
+
+    #[test]
+    fn backup_e_restauracao_trocam_todo_o_conteudo() {
+        let mut a = open_memory().unwrap();
+        add_composer(&mut a, "Dua Lipa", &[]).unwrap();
+        set_setting(&a, "interval_hours", "6").unwrap();
+        let data = backup_bytes(&a).unwrap();
+        assert!(data.starts_with(b"SQLite format 3\0"));
+
+        let mut b = open_memory().unwrap();
+        add_composer(&mut b, "Kygo", &[]).unwrap();
+        restore_bytes(&mut b, &data).unwrap();
+        let names: Vec<String> = b
+            .prepare("SELECT name FROM composers")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(names, vec!["Dua Lipa"]);
+        assert_eq!(setting_i64(&b, "interval_hours", 24), 6);
+        // o banco restaurado continua utilizável
+        add_composer(&mut b, "Kygo", &[]).unwrap();
+    }
+
+    #[test]
+    fn restauracao_recusa_arquivo_invalido_sem_mexer_no_banco() {
+        let mut c = open_memory().unwrap();
+        add_composer(&mut c, "Dua Lipa", &[]).unwrap();
+        assert_eq!(
+            restore_bytes(&mut c, b"isto nao e um banco"),
+            Err(RestoreError::Invalid)
+        );
+        // SQLite válido, mas não é do Catalog Monitor
+        let other = Connection::open_in_memory().unwrap();
+        other.execute_batch("CREATE TABLE x(a)").unwrap();
+        let tmp = TempFile::new("test");
+        other.execute("VACUUM INTO ?", [tmp.path()]).unwrap();
+        let data = std::fs::read(&tmp.0).unwrap();
+        assert_eq!(restore_bytes(&mut c, &data), Err(RestoreError::Invalid));
+        // versão mais nova que a deste programa
+        let newer = open_memory().unwrap();
+        newer
+            .execute_batch(&format!("PRAGMA user_version = {}", LATEST + 1))
+            .unwrap();
+        let data = backup_bytes(&newer).unwrap();
+        assert_eq!(restore_bytes(&mut c, &data), Err(RestoreError::TooNew));
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM composers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn restauracao_migra_banco_antigo() {
+        let old = Connection::open_in_memory().unwrap();
+        v1(&old).unwrap();
+        old.execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO composers(id,name,created_at) VALUES (1,'Ava Max',0);
+             INSERT INTO terms(composer_id,term,norm,is_primary) VALUES (1,'Ava Max','ava max',1);",
+        )
+        .unwrap();
+        let data = backup_bytes(&old).unwrap();
+        let mut c = open_memory().unwrap();
+        restore_bytes(&mut c, &data).unwrap();
+        let (v, fold_t): (i64, String) = c
+            .query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version), fold FROM terms",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((v, fold_t.as_str()), (LATEST, "ava max"));
     }
 
     #[test]

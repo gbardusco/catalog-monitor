@@ -41,6 +41,7 @@ Escrito em Rust (axum + SQLite embutido). Sem dependências externas em tempo de
 - **Conexões entre registros** — nomes nos créditos que são compositores monitorados viram links; painel
   com **músicas em comum** (clique para filtrar) e **co-autores frequentes** com botão "monitorar".
 - **Exportação** CSV/JSON (por compositor ou geral) e **feed Atom** dos novos em `/feed.xml`.
+- **Backup e importação do banco inteiro** (Configurações → Backup do banco, ou `backup`/`restore` na linha de comando).
 - Atualização em tempo real (SSE) sem apagar o que você está digitando. Tema claro/escuro.
 - **Português, English e Español**, com detecção automática do idioma do navegador.
 
@@ -94,7 +95,22 @@ Intervalo de verificação, pausa entre páginas e canais de aviso são ajustado
 **Segurança.** O servidor escuta só em `127.0.0.1` e recusa requisições cujo `Host`/`Origin` não sejam
 locais (bloqueia CSRF e DNS rebinding). URLs de webhook e tokens ficam em texto no SQLite local, nunca
 aparecem em logs nem são devolvidos pela API (ela informa apenas "configurado: sim/não").
-Para backup, copie o `catalog.db`; uma migração de esquema cria antes `catalog.db.bak-vN` automaticamente.
+Uma migração de esquema cria antes `catalog.db.bak-vN` automaticamente.
+
+## Backup e importação do banco
+
+Em **Configurações → Backup do banco**, "Exportar banco (.db)" baixa uma cópia completa e compactada do
+SQLite e "Importar banco…" envia um arquivo desses e **substitui todo o banco atual** (pede confirmação; é
+recusado enquanto houver verificação em andamento). Pela linha de comando:
+
+```sh
+catalog-monitor backup catalog-2026-12-03.db   # não sobrescreve arquivo existente
+catalog-monitor restore catalog-2026-12-03.db  # pare o servidor antes
+```
+
+O backup inclui as configurações e os canais de aviso (URLs de webhook e tokens): guarde-o em lugar seguro.
+Na importação o arquivo é validado (precisa ser um banco do Catalog Monitor, íntegro e de versão igual ou
+anterior) e migrado para o esquema atual; se algo falhar, o banco atual não é alterado.
 
 ## Migrando do `arrangeme-monitor` (projeto antigo)
 
@@ -156,6 +172,7 @@ copie um bloco (por exemplo `en`), traduza os valores, registre-o em `LOCALES` e
 | `POST /api/scan`                                 | Verificar todos (`?full=1` recarregamento geral)                       |
 | `GET /api/new`, `GET /api/runs`                  | Histórico de novos / auditoria das verificações                        |
 | `GET /api/export`, `GET /feed.xml`               | Exportação geral / feed Atom                                           |
+| `GET /api/backup`, `POST /api/restore`           | Baixar o banco inteiro (.db) / substituí-lo (corpo = arquivo .db)      |
 | `GET/PUT /api/settings`, `POST /api/notify/test` | Configurações e teste de avisos                                        |
 | `GET /api/events`                                | Eventos em tempo real (SSE)                                            |
 

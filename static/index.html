@@ -149,6 +149,13 @@
       <a href="/api/export?format=json" download data-i18n="set.export.json"></a> ·
       <a href="/feed.xml" target="_blank" rel="noopener" data-i18n="set.feed"></a>
     </div>
+    <h3 data-i18n="set.db"></h3>
+    <p class="mut" data-i18n="set.db.desc"></p>
+    <div class="row">
+      <a href="/api/backup" download data-i18n="set.backup"></a> ·
+      <button type="button" id="setRestore" data-i18n="set.restore"></button>
+      <input type="file" id="setRestoreFile" accept=".db,.sqlite,.sqlite3,application/vnd.sqlite3" hidden>
+    </div>
   </section>
 </div>
 
@@ -208,6 +215,9 @@ pt: {
   'set.secrets':'URLs e tokens ficam só neste computador (no banco local) e nunca são exibidos de volta. Deixe um campo em branco para manter o valor atual; use ✕ para remover.',
   'set.desktop':'Aviso do desktop (Windows / Linux)','set.webhook':'Webhook genérico (JSON)','set.clear':'Remover este canal','set.test':'Enviar teste','set.save':'Salvar',
   'set.saved':'Configurações salvas.','set.configured':'configurado ✓ (em branco = manter)','set.data':'Dados','set.export.csv':'Exportar tudo (CSV)','set.export.json':'Exportar tudo (JSON)','set.feed':'Feed Atom dos novos',
+  'set.db':'Backup do banco','set.db.desc':'O backup é o banco inteiro (compositores, nomes, registros, histórico e configurações, inclusive os canais de aviso): guarde-o em lugar seguro. Importar substitui tudo o que existe agora.',
+  'set.backup':'Exportar banco (.db)','set.restore':'Importar banco…','confirm.restore':'Substituir TODO o banco atual pelo conteúdo de "{0}"? Isso não pode ser desfeito — exporte um backup antes, se quiser.','toast.restored':'Banco importado.',
+  'err.invalid_backup':'Arquivo inválido: não é um backup do Catalog Monitor.','err.backup_too_new':'Este backup veio de uma versão mais nova do programa.',
   'set.test.ok':'Enviado por: {0}','set.test.fail':'Falhou: {0}','set.test.none':'Nenhum canal ativo.',
   'err.scan_running':'Já existe uma verificação em andamento.','err.not_found':'Não encontrado.','err.empty_name':'Nome vazio.','err.empty_alias':'Nome vazio.',
   'err.duplicate':'Este nome já está cadastrado (talvez em outro compositor).','err.primary_alias':'O nome em destaque não pode ser removido: escolha outro destaque antes.',
@@ -251,6 +261,9 @@ en: {
   'set.secrets':'URLs and tokens stay on this computer only (local database) and are never shown back. Leave a field blank to keep its current value; use ✕ to remove.',
   'set.desktop':'Desktop alert (Windows / Linux)','set.webhook':'Generic webhook (JSON)','set.clear':'Remove this channel','set.test':'Send test','set.save':'Save',
   'set.saved':'Settings saved.','set.configured':'configured ✓ (blank = keep)','set.data':'Data','set.export.csv':'Export all (CSV)','set.export.json':'Export all (JSON)','set.feed':'Atom feed of new records',
+  'set.db':'Database backup','set.db.desc':'The backup is the whole database (composers, names, records, history and settings, including alert channels): keep it somewhere safe. Importing replaces everything currently stored.',
+  'set.backup':'Export database (.db)','set.restore':'Import database…','confirm.restore':'Replace the ENTIRE current database with the contents of "{0}"? This can\'t be undone — export a backup first if you want.','toast.restored':'Database imported.',
+  'err.invalid_backup':'Invalid file: not a Catalog Monitor backup.','err.backup_too_new':'This backup comes from a newer version of the program.',
   'set.test.ok':'Sent via: {0}','set.test.fail':'Failed: {0}','set.test.none':'No channel enabled.',
   'err.scan_running':'A check is already running.','err.not_found':'Not found.','err.empty_name':'Empty name.','err.empty_alias':'Empty name.',
   'err.duplicate':'This name is already registered (maybe under another composer).','err.primary_alias':'The featured name can\'t be removed: pick another featured name first.',
@@ -294,6 +307,9 @@ es: {
   'set.secrets':'Las URL y tokens se guardan solo en este equipo (base de datos local) y nunca se muestran de vuelta. Deja un campo en blanco para mantener el valor actual; usa ✕ para quitar.',
   'set.desktop':'Aviso del escritorio (Windows / Linux)','set.webhook':'Webhook genérico (JSON)','set.clear':'Quitar este canal','set.test':'Enviar prueba','set.save':'Guardar',
   'set.saved':'Ajustes guardados.','set.configured':'configurado ✓ (en blanco = mantener)','set.data':'Datos','set.export.csv':'Exportar todo (CSV)','set.export.json':'Exportar todo (JSON)','set.feed':'Feed Atom de nuevos',
+  'set.db':'Copia de la base de datos','set.db.desc':'La copia es la base de datos entera (compositores, nombres, registros, historial y ajustes, incluidos los canales de aviso): guárdala en un lugar seguro. Importar reemplaza todo lo que hay ahora.',
+  'set.backup':'Exportar base de datos (.db)','set.restore':'Importar base de datos…','confirm.restore':'¿Reemplazar TODA la base de datos actual por el contenido de "{0}"? No se puede deshacer: exporta una copia antes si quieres.','toast.restored':'Base de datos importada.',
+  'err.invalid_backup':'Archivo no válido: no es una copia del Catalog Monitor.','err.backup_too_new':'Esta copia viene de una versión más nueva del programa.',
   'set.test.ok':'Enviado por: {0}','set.test.fail':'Falló: {0}','set.test.none':'Ningún canal activo.',
   'err.scan_running':'Ya hay una comprobación en curso.','err.not_found':'No encontrado.','err.empty_name':'Nombre vacío.','err.empty_alias':'Nombre vacío.',
   'err.duplicate':'Este nombre ya está registrado (quizá en otro compositor).','err.primary_alias':'El nombre destacado no se puede quitar: elige otro destacado antes.',
@@ -808,6 +824,15 @@ $('#setTest').onclick = async () => {
   const r = await api('/notify/test', 'POST');
   $('#setStatus').textContent = !r.sent.length && !r.failed.length ? t('set.test.none')
     : [r.sent.length ? t('set.test.ok', r.sent.join(', ')) : '', r.failed.length ? t('set.test.fail', r.failed.map(f => `${f.channel} (${f.error})`).join(', ')) : ''].filter(Boolean).join(' · ');
+};
+
+$('#setRestore').onclick = () => $('#setRestoreFile').click();
+$('#setRestoreFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f || !confirm(t('confirm.restore', f.name))) return;
+  const r = await fetch('/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+  if (!r.ok) { const m = await r.text(); toast(I18N.en[m] ? t(m) : m); return; }
+  toast(t('toast.restored')); S.selected = null; S.detailSig = null; buildDetail(); await refresh(); loadSettings();
 };
 
 /* ---------------- atualização: SSE (sem recarregar a página nem apagar o que se digita) ---------------- */

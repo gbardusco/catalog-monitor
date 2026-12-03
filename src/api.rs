@@ -9,7 +9,8 @@ use crate::{
     scraper::{self, normalize},
 };
 use axum::{
-    extract::{Path, Query, Request, State},
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{
@@ -46,6 +47,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/new", get(list_new))
         .route("/api/runs", get(runs))
         .route("/api/export", get(export_all))
+        .route("/api/backup", get(backup))
+        .route(
+            "/api/restore",
+            post(restore).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
+        )
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/notify/test", post(notify_test))
         .layer(middleware::from_fn(guard))
@@ -845,6 +851,48 @@ async fn export_all(State(app): S, Query(q): Query<ExportQuery>) -> Result<Respo
         q.format.as_deref(),
         "catalog-monitor",
     ))
+}
+
+// ---------- backup e restauração do banco inteiro ----------
+
+/// Baixa uma cópia completa do banco (arquivo SQLite), incluindo configurações e canais de aviso.
+async fn backup(State(app): S) -> Result<Response, ApiError> {
+    let data = {
+        let db = app.db.lock().unwrap();
+        db::backup_bytes(&db).map_err(internal)?
+    };
+    let name = format!(
+        "catalog-monitor-{}.db",
+        chrono::Local::now().format("%Y%m%d-%H%M")
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/vnd.sqlite3".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+/// Corpo: o arquivo `.db` de um backup. Substitui todo o banco atual.
+async fn restore(State(app): S, body: Bytes) -> ApiResult {
+    if !app.scanning.lock().unwrap().is_empty() {
+        return Err(bad("err.scan_running"));
+    }
+    {
+        let mut db = app.db.lock().unwrap();
+        db::restore_bytes(&mut db, &body).map_err(|e| match e {
+            db::RestoreError::Invalid => bad("err.invalid_backup"),
+            db::RestoreError::TooNew => bad("err.backup_too_new"),
+            db::RestoreError::Db(e) => internal(e),
+        })?;
+    }
+    app.emit();
+    Ok(Json(json!({"ok": true})))
 }
 
 fn xml(s: &str) -> String {

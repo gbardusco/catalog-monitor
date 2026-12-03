@@ -5,6 +5,8 @@ const HELP: &str = "Catalog Monitor
 USO:
   catalog-monitor                       inicia o servidor local (http://localhost:8787)
   catalog-monitor import --toml ARQ     importa artistas de um artists.toml (projeto antigo)
+  catalog-monitor backup ARQ.db         salva uma cópia completa do banco em ARQ.db
+  catalog-monitor restore ARQ.db        substitui o banco pelo backup ARQ.db (pare o servidor antes)
   catalog-monitor --help
 
 VARIÁVEIS:
@@ -38,6 +40,39 @@ async fn main() {
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{HELP}");
+        return;
+    }
+    if let Some(cmd @ ("backup" | "restore")) = args.first().map(String::as_str) {
+        let Some(file) = args.get(1) else {
+            eprintln!("uso: catalog-monitor {cmd} ARQUIVO.db");
+            std::process::exit(2);
+        };
+        let mut conn = db::open(&db_path).expect("abrir banco");
+        let result = if cmd == "backup" {
+            if std::path::Path::new(file).exists() {
+                Err(format!("{file} já existe; escolha outro nome"))
+            } else {
+                db::backup_to(&conn, file).map_err(|e| e.to_string())
+            }
+        } else {
+            db::restore_from(&mut conn, file).map_err(|e| match e {
+                db::RestoreError::Invalid => {
+                    format!("{file} não é um backup válido do Catalog Monitor")
+                }
+                db::RestoreError::TooNew => {
+                    format!("{file} veio de uma versão mais nova do programa")
+                }
+                db::RestoreError::Db(e) => e,
+            })
+        };
+        match result {
+            Ok(()) if cmd == "backup" => println!("backup salvo em {file}"),
+            Ok(()) => println!("banco {db_path} restaurado a partir de {file}"),
+            Err(e) => {
+                eprintln!("erro: {e}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     if args.first().map(String::as_str) == Some("import") {
