@@ -45,7 +45,7 @@ Escrito em Rust (axum + SQLite embutido). Sem dependências externas em tempo de
 - **Português, English e Español**, com detecção automática do idioma do navegador.
 
 **Avisos fora do navegador** (aba **Configurações**, com botão "Enviar teste")
-- Aviso do desktop (`notify-send`), **Discord** (webhook), **Telegram** (bot), **ntfy** (push no celular) e
+- Aviso do desktop (notificação nativa no **Windows**, `notify-send` no Linux), **Discord** (webhook), **Telegram** (bot), **ntfy** (push no celular) e
   **webhook genérico** (JSON). Registros novos só são avisados uma vez (`notified`).
 
 ## Como rodar

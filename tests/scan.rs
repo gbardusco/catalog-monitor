@@ -144,7 +144,7 @@ async fn verificacao_normal_para_cedo_e_detecta_novos() {
     scan::scan_composer(&app, id, false, "auto").await.unwrap();
     assert_eq!(count(&app, "SELECT COUNT(*) FROM hits WHERE is_new=1"), 2);
     assert_eq!(count(&app, "SELECT COUNT(*) FROM hits"), 122);
-    // sem canais remotos e com notify-send ausente/presente, o registro fica marcado como avisado
+    // sem canais remotos e com aviso de desktop ausente/presente, o registro fica marcado como avisado
     assert_eq!(
         count(
             &app,

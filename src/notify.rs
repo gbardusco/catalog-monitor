@@ -1,4 +1,4 @@
-//! Avisos fora do navegador: desktop (notify-send), Discord, Telegram, ntfy e webhook genérico.
+//! Avisos fora do navegador: desktop (toast no Windows, notify-send no Linux), Discord, Telegram, ntfy e webhook genérico.
 //!
 //! Segredos (URLs de webhook, token do Telegram) ficam só na tabela `settings` e nunca
 //! aparecem em logs nem em respostas da API; erros de rede têm a URL removida.
@@ -58,7 +58,7 @@ pub struct Outcome {
 
 impl Outcome {
     /// Deve marcar os registros como avisados? Sim se algo foi enviado ou se nenhum canal
-    /// *remoto* falhou. O aviso de desktop é um extra local (pode nem ter `notify-send`):
+    /// *remoto* falhou. O aviso de desktop é um extra local (pode nem ter `notify-send`/PowerShell):
     /// falhar sozinho não deve fazer o mesmo registro ser reenviado a cada verificação.
     pub fn delivered(&self) -> bool {
         !self.sent.is_empty() || self.failed.iter().all(|(channel, _)| channel == "desktop")
@@ -128,6 +128,45 @@ fn clip(s: String, max: usize) -> String {
     }
 }
 
+/// Windows: notificação "toast" nativa pela API WinRT, chamada via Windows PowerShell 5.1
+/// (o `pwsh` 7 não carrega tipos WinRT). Título e corpo vão por variáveis de ambiente e
+/// entram no XML como nós de texto, então aspas, `<`, `&` etc. não quebram nem injetam nada.
+/// Usa o AppUserModelID do próprio PowerShell, que já vem registrado no sistema.
+#[cfg(windows)]
+fn desktop(composer: &str, records: &[Record]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // só aspas simples: o script passa por um argumento de linha de comando
+    const SCRIPT: &str = "$ErrorActionPreference='Stop';\
+        [Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null;\
+        $t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);\
+        $n=$t.GetElementsByTagName('text');\
+        $n.Item(0).AppendChild($t.CreateTextNode($env:CM_TOAST_TITLE)) > $null;\
+        $n.Item(1).AppendChild($t.CreateTextNode($env:CM_TOAST_BODY)) > $null;\
+        $a='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';\
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($a).Show([Windows.UI.Notifications.ToastNotification]::new($t))";
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            SCRIPT,
+        ])
+        .env("CM_TOAST_TITLE", headline(composer, records.len()))
+        .env("CM_TOAST_BODY", body(records, 5, false))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Linux e afins: `notify-send` (libnotify).
+#[cfg(not(windows))]
 fn desktop(composer: &str, records: &[Record]) -> Result<(), String> {
     std::process::Command::new("notify-send")
         .args([
